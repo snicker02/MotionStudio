@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Motion Studio — seamless photo animation loops</title>
+<meta name="description" content="Turn a still photo into a seamless looping animation: masked flow warp, depth parallax, puppet pins, relief lighting, particles, fog, light rays and glitch.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="https://snicker02.github.io/snicker-kit.css">
+<script src="https://snicker02.github.io/snicker-kit.js"></script>
+<link rel="stylesheet" href="style.css?v=1.0.0">
+<meta name="application-name" content="Motion Studio">
+<script src="snicker-ui.js?v=1.0.1"></script>
+<!-- GoatCounter analytics (privacy-friendly, no cookies) -->
+<script data-goatcounter="https://snicker02.goatcounter.com/count"
+        async src="//gc.zgo.at/count.js"></script>
+</head>
+<body>
+<header id="top">
+  <span class="brand">Motion Studio</span>
+  <div class="seg" id="modeSeg" title="What dragging on the picture does (1–4)">
+    <button data-m="view" class="on">View</button>
+    <button data-m="mask">Mask</button>
+    <button data-m="depth">Depth</button>
+    <button data-m="pins">Pins</button>
+  </div>
+  <button id="btnMaster" class="on-master" title="Turn every animation on or off (M)">Animations on</button>
+  <button id="btnPlay" title="Play / pause (Space)">❚❚ Pause</button>
+  <button id="btnHelp" title="How to use the current mode">? Guide</button>
+  <button id="shelfBtn" hidden>Shelf</button>
+</header>
+<main id="app">
+  <div id="view">
+    <div id="wrap">
+      <canvas id="gl"></canvas>
+      <canvas id="ov"></canvas>
+    </div>
+    <div id="hint"></div>
+    <div id="tut">
+      <h4 id="tutTitle"></h4>
+      <div class="tip" id="tutTip"></div>
+      <ol id="tutSteps"></ol>
+      <button class="primary" id="tutClose">Got it</button>
+    </div>
+  </div>
+  <aside id="panel"></aside>
+</main>
+<input type="file" id="file" accept="image/*" hidden>
+<div id="busy" hidden><div class="box"><div id="busytxt">Rendering…</div><button id="busycancel">Cancel</button></div></div>
+<script src="https://snicker02.github.io/shared/bridge.js"></script>
+<script type="module" src="main.js?v=1.0.0"></script>
+<script type="module" src="kit-glue.js?v=1.0.0"></script>
+</body>
+</html>
