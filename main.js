@@ -1,8 +1,10 @@
 // Motion Studio — turn a still photo into a seamless looping animation.
 // MIT License, Copyright (c) 2026 Brad Stefanov (snicker02)
-import { createH264, pickRecorderMime, startMediaRecorder } from './video.js';
+import { createH264, pickRecorderMime, startMediaRecorder } from './video.js?v=1.1.0';
+import { LOOKS, breed, surprise } from './looks.js?v=1.1.0';
+import { OnPicture } from './ui/onpicture.js?v=1.1.0';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 const $ = (id) => document.getElementById(id);
 const TAU = Math.PI * 2;
 const COARSE = matchMedia('(pointer: coarse)').matches;
@@ -28,6 +30,7 @@ const DEFAULTS = {
   glBlockShift: 0.08, glSteps: 24, glJitter: 0.006, glScan: 0.15, glScanCount: 260, glNoise: 0.08,
   recLen: 0, recSec: 6, recFps: 1,
   seed: 1,
+  depthKind: 'flat',   // which generator made the depth map; '' once it is painted by hand
 };
 const clone = (o) => JSON.parse(JSON.stringify(o));
 let P = clone(DEFAULTS);
@@ -332,7 +335,7 @@ function sizeMaps(reset) {
   MW = w; MH = h;
   maskCv.width = depthCv.width = MW; maskCv.height = depthCv.height = MH;
   fillPaint(mx, '#fff'); fillPaint(dx, '#808080');
-  pushMask(); pushDepth();
+  pushMask(); pushDepth(); P.depthKind = 'flat'; dropDepthTex();
 }
 
 function imgPixels() {
@@ -393,6 +396,19 @@ const DEPTH = {
     pushDepth();
   },
 };
+for (const k of Object.keys(DEPTH)) { const make = DEPTH[k]; DEPTH[k] = () => { make(); P.depthKind = k; }; }
+// A generated map as a texture of its own, for the small pictures of other looks
+let kindTex = {};
+function depthTex(kind) {
+  if (!kind || kind === P.depthKind) return texDepth;
+  if (!kindTex[kind]) {
+    const was = snapCanvas(depthCv), now = P.depthKind, t = mkTex();
+    DEPTH[kind](); upload(t, depthCv); kindTex[kind] = t;
+    dx.globalCompositeOperation = 'copy'; dx.drawImage(was, 0, 0); dx.globalCompositeOperation = 'source-over'; upload(texDepth, depthCv); depthVer--; P.depthKind = now;
+  }
+  return kindTex[kind];
+}
+function dropDepthTex() { for (const t of Object.values(kindTex)) gl.deleteTexture(t); kindTex = {}; }
 function invertCanvas(ctx, push) {
   ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'difference';
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, MW, MH);
@@ -433,6 +449,7 @@ makeDemo();
 
 /* ---------- sizing: the canvas fits the view (contain), the overlay matches it ---------- */
 const view = $('view'), wrap = $('wrap');
+let pic = null;   // the buttons on the picture (ui/onpicture.js), built at the end
 const Z = { s: 1, x: 0, y: 0 };   // view zoom / pan, applied to #wrap
 let fitBox = { x: 0, y: 0, w: 1, h: 1 };
 function fitCanvas() {
@@ -445,9 +462,10 @@ function fitCanvas() {
 function layout() {
   const r = view.getBoundingClientRect();
   if (!r.width || !r.height) return;
-  const pad = 12, aw = Math.max(1, r.width - pad * 2), ah = Math.max(1, r.height - pad * 2);
+  const pad = 12, bar = pic && pic.bar.offsetHeight ? pic.bar.offsetHeight + 16 : 0;   // Simple's buttons stand below the picture, not on it
+  const aw = Math.max(1, r.width - pad * 2), ah = Math.max(1, r.height - pad * 2 - bar);
   const s = Math.min(aw / imgW, ah / imgH);
-  fitBox = { w: imgW * s, h: imgH * s, x: (r.width - imgW * s) / 2, y: (r.height - imgH * s) / 2 };
+  fitBox = { w: imgW * s, h: imgH * s, x: (r.width - imgW * s) / 2, y: (r.height - bar - imgH * s) / 2 };
   wrap.style.width = fitBox.w + 'px'; wrap.style.height = fitBox.h + 'px';
   applyZoom();
   const dpr = devicePixelRatio || 1;
@@ -466,15 +484,17 @@ function zoomAt(cx, cy, f) {
 function resetZoom() { Z.s = 1; Z.x = 0; Z.y = 0; applyZoom(); }
 new ResizeObserver(layout).observe(view);
 
+// New maps for a new photo: the mask all on, and the same kind of depth map as before, so the movement carries over
+function freshMaps() { const kind = P.depthKind; sizeMaps(true); if (DEPTH[kind] && kind !== 'flat') { DEPTH[kind](); CTL.horizonY.set(P.horizonY); } }
 function setImage(img) {
   srcImage = img; imgW = img.naturalWidth || img.width; imgH = img.naturalHeight || img.height;
-  upload(texImg, img); sizeMaps(true); fitCanvas(); resetZoom();
+  upload(texImg, img); freshMaps(); fitCanvas(); resetZoom();
   resetHistory();
 }
 function loadFile(f) {
   if (!f || !/^image\//.test(f.type || 'image/')) { toast('That file is not an image'); return; }
   const url = URL.createObjectURL(f), im = new Image();
-  im.onload = () => { setImage(im); URL.revokeObjectURL(url); toast('Loaded ' + (f.name || 'image') + ': mask and depth start fresh'); };
+  im.onload = () => { setImage(im); URL.revokeObjectURL(url); toast('Loaded ' + (f.name || 'image') + ''); };
   im.onerror = () => { URL.revokeObjectURL(url); toast('Could not read that image'); };
   im.src = url;
 }
@@ -491,6 +511,8 @@ function section(id, title) {
   panel.appendChild(s);
   return s.querySelector('.body');
 }
+// steady names for My setup (kit/snicker-kit.js); every section has an "Enabled", so there it says of what
+const nameOf = (parent, label) => (label === 'Enabled' ? parent.parentNode.querySelector('h3').textContent + ' on and off' : label);
 function rowEl(parent, label) {
   const r = document.createElement('div'); r.className = 'row';
   if (label.length > 9) r.dataset.wide = '';   // long labels get a full-width field so they are not cut off
@@ -504,6 +526,7 @@ function slider(parent, key, label, min, max, step, onchange) {
   const inp = r.querySelector('input'), val = r.querySelector('.val');
   const set = (v) => { inp.value = v; val.textContent = fmt(+v); };
   set(P[key]);
+  inp.dataset.lv = key; inp.dataset.label = nameOf(parent, label);
   inp.oninput = () => { P[key] = parseFloat(inp.value); val.textContent = fmt(P[key]); if (onchange) onchange(); };
   CTL[key] = { set };
   return inp;
@@ -511,7 +534,7 @@ function slider(parent, key, label, min, max, step, onchange) {
 function selectCtl(parent, key, label, opts, onchange) {
   const r = rowEl(parent, label);
   r.innerHTML = `<label>${label}</label><select>${opts.map((o, i) => `<option value="${i}">${o}</option>`).join('')}</select>`;
-  const s = r.querySelector('select');
+  const s = r.querySelector('select'); s.dataset.lv = key; s.dataset.label = nameOf(parent, label);
   const set = (v) => { s.value = v; };
   set(P[key]);
   s.onchange = () => { P[key] = parseInt(s.value, 10); if (onchange) onchange(); };
@@ -520,7 +543,7 @@ function selectCtl(parent, key, label, opts, onchange) {
 function toggle(parent, key, label, onchange) {
   const r = rowEl(parent, label);
   r.innerHTML = `<label>${label}</label><input type="checkbox">`;
-  const c = r.querySelector('input');
+  const c = r.querySelector('input'); c.dataset.lv = key; c.dataset.label = nameOf(parent, label);
   const set = (v) => { c.checked = !!v; };
   set(P[key]);
   c.onchange = () => { P[key] = c.checked; if (onchange) onchange(); };
@@ -530,14 +553,15 @@ const hex = (v) => '#' + v.map((x) => Math.round(x * 255).toString(16).padStart(
 function colorCtl(parent, key, label) {
   const r = rowEl(parent, label);
   r.innerHTML = `<label>${label}</label><input type="color">`;
-  const c = r.querySelector('input');
+  const c = r.querySelector('input'); c.dataset.lv = key; c.dataset.label = nameOf(parent, label);
   const set = (v) => { c.value = hex(v); };
   set(P[key]);
   c.oninput = () => { const h = c.value; P[key] = [1, 3, 5].map((i) => parseInt(h.substr(i, 2), 16) / 255); };
   CTL[key] = { set };
 }
 function btnRow(parent, defs) {
-  const r = document.createElement('div'); r.className = 'btnrow';
+  const r = document.createElement('div'); r.className = 'btnrow'; const all = defs.map((d) => d[0]).join(', ');
+  r.dataset.item = parent.parentNode.dataset.sec + '.' + defs[0][0].toLowerCase().replace(/[^a-z]+/g, '-'); r.dataset.itemLabel = all;
   for (const [txt, fn, tip] of defs) {
     const b = document.createElement('button'); b.textContent = txt; if (tip) b.title = tip;
     b.onclick = () => { fn(); commit(); };
@@ -582,7 +606,7 @@ toggle(sPar, 'depthInvert', 'Invert depth');
 note(sPar, 'Depth map from the photo (white = near). Paint it by hand in Depth mode.');
 btnRow(sPar, [['Flat', DEPTH.flat], ['Vertical', DEPTH.vertical], ['Radial', DEPTH.radial], ['Luminance', DEPTH.luma]]);
 btnRow(sPar, [['Detail', DEPTH.detail], ['Warm / cool', DEPTH.warmcool], ['Horizon', DEPTH.horizon]]);
-slider(sPar, 'horizonY', 'Horizon level', 0.1, 0.95, 0.01, () => DEPTH.horizon());
+slider(sPar, 'horizonY', 'Horizon level', 0.1, 0.95, 0.01, () => { dropDepthTex(); DEPTH.horizon(); });
 
 const sLit = section('light', 'Relief lighting');
 toggle(sLit, 'litOn', 'Enabled');
@@ -653,7 +677,7 @@ btnRow(sBr, [
   ['Mask: all on', () => { fillPaint(mx, '#fff'); pushMask(); }],
   ['Mask: all off', () => { fillPaint(mx, '#000'); pushMask(); }],
   ['Mask: invert', () => invertCanvas(mx, pushMask)],
-  ['Depth: invert', () => invertCanvas(dx, pushDepth)],
+  ['Depth: invert', () => { invertCanvas(dx, pushDepth); P.depthKind = ''; }],
 ]);
 note(sBr, 'Pinch or wheel to zoom in for detail; two fingers (or right-drag) pan; double-tap in View mode resets the zoom.');
 
@@ -728,7 +752,7 @@ export const PRESETS = {
 function randomize() {
   const r = (a, b) => a + Math.random() * (b - a), pick = (n) => Math.floor(Math.random() * n), coin = (p) => Math.random() < p;
   applyValues({
-    loopSec: P.loopSec, renderScale: P.renderScale, overscan: P.overscan, horizonY: P.horizonY,
+    loopSec: P.loopSec, renderScale: P.renderScale, overscan: P.overscan, horizonY: P.horizonY, depthKind: P.depthKind,
     nAmp: +r(0, 0.025).toFixed(3), nScale: +r(1, 6).toFixed(1), nSpeed: +r(0.05, 0.5).toFixed(2),
     wAmp: coin(0.6) ? +r(0, 0.02).toFixed(3) : 0, wShape: pick(4), wMode: pick(3), wFreq: +r(1, 12).toFixed(1), wCycles: 1 + pick(4), wAngle: pick(360),
     wCX: +r(0.2, 0.8).toFixed(2), wCY: +r(0.2, 0.8).toFixed(2),
@@ -740,7 +764,7 @@ function randomize() {
   });
 }
 function resetAll() {
-  applyValues({});
+  applyValues({ depthKind: P.depthKind });
   fillPaint(mx, '#fff'); pushMask(); DEPTH.flat();
   pins.length = 0; selPin = -1; resetZoom();
   commit();
@@ -793,7 +817,7 @@ function setMode(m) {
   document.querySelectorAll('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
   hint.textContent = HINTS[m];
   cv.style.cursor = m === 'view' ? 'grab' : 'crosshair';
-  if (!tutSeen[m]) { tutSeen[m] = 1; try { localStorage.setItem(TUTSTORE, JSON.stringify(tutSeen)); } catch (e) { /* ignore */ } showTut(m); }
+  if (!tutSeen[m] && shows('top.guide')) { tutSeen[m] = 1; try { localStorage.setItem(TUTSTORE, JSON.stringify(tutSeen)); } catch (e) { /* ignore */ } showTut(m); }
   else tutEl.classList.remove('show');
 }
 document.querySelectorAll('#modeSeg button').forEach((b) => { b.onclick = () => setMode(b.dataset.m); });
@@ -838,7 +862,7 @@ function selectPin(i) {
 const ptrs = new Map();
 let gesture = null, panDrag = null, lastTap = 0;
 function endStroke() {
-  if (painting) { painting = false; lastPt = null; strokeUndo = null; commit(); }
+  if (painting) { painting = false; if (MODE.m === 'depth') P.depthKind = ''; lastPt = null; strokeUndo = null; commit(); }
   if (dragPin) { dragPin = false; commit(); }
 }
 function cancelStroke() {
@@ -942,6 +966,7 @@ function drawOverlay() {
 }
 
 /* ============================== render ============================== */
+let texDepthNow = null;   // another look's depth map, while its small picture is drawn
 const pinA = new Float32Array(32), pinB = new Float32Array(32);
 function camOffset(phase) {
   const a = phase * TAU * P.camCycles;
@@ -986,7 +1011,7 @@ function drawScene(t) {
   gl.uniform2f(U.uTexel, 1.5 / MW, 1.5 / MH);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texImg); gl.uniform1i(U.uImg, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texMask); gl.uniform1i(U.uMask, 1);
-  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texDepth); gl.uniform1i(U.uDepth, 2);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texDepthNow || texDepth); gl.uniform1i(U.uDepth, 2);
   gl.bindBuffer(gl.ARRAY_BUFFER, bufGridPos);
   gl.enableVertexAttribArray(aMain); gl.vertexAttribPointer(aMain, 2, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bufGridIdx);
@@ -1029,8 +1054,8 @@ function drawScene(t) {
 function frame(now) {
   const dt = Math.min(0.05, (now - lastNow) / 1000); lastNow = now;
   if (!busy) {
-    if (playing) tAcc += dt;
-    drawScene(tAcc);
+    if (playing || pic.open()) tAcc += dt;
+    if (!pic.open()) { if (small) { small = false; fitCanvas(); } drawScene(tAcc); }   // the pictures borrow the canvas while they are up
   }
   drawOverlay();
   requestAnimationFrame(frame);
@@ -1119,12 +1144,49 @@ addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === ' ' && (tag === 'body' || tag === 'canvas')) { e.preventDefault(); setPlaying(!playing); }
-  else if ('1234'.includes(e.key) && e.key.length === 1) setMode(['view', 'mask', 'depth', 'pins'][+e.key - 1]);
-  else if (e.key === 'm' || e.key === 'M') setMaster(!P.master);
+  else if ('1234'.includes(e.key) && e.key.length === 1 && shows('top.modes')) setMode(['view', 'mask', 'depth', 'pins'][+e.key - 1]);
+  else if ((e.key === 'm' || e.key === 'M') && shows('top.master')) setMaster(!P.master);
+});
+
+/* ============================== looks: moving pictures, variations, Evolve, Surprise me ============================== */
+const shows = (id) => !!window.__kit && window.__kit.itemShown(id);
+const SESSION = ['master', 'loopSec', 'renderScale', 'horizonY', 'recLen', 'recSec', 'recFps', 'brSize', 'brFlow', 'brVal', 'brErase'];   // these stay as they are when a look comes in
+let small = false;   // the canvas has the size of the small pictures
+const lookNamed = (name) => LOOKS.flatMap((g) => g[1]).find((l) => l[0] === name);
+const mine = () => Object.fromEntries(SESSION.map((k) => [k, P[k]]));
+const lookOf = ([, depth, vals]) => ({ P: Object.assign(clone(DEFAULTS), vals, mine()), depth: P.depthKind === '' || !depth ? P.depthKind : depth, pins: [] });
+const nowLook = () => ({ P: clone(P), depth: P.depthKind, pins: clone(pins) });
+function adoptLook(l) {
+  commit();
+  P = Object.assign(clone(DEFAULTS), l.P, mine(), { master: true, depthKind: P.depthKind }); pins = clone(l.pins); selPin = Math.min(selPin, pins.length - 1);
+  if (l.depth && l.depth !== P.depthKind) DEPTH[l.depth]();
+  for (const k in CTL) CTL[k].set(P[k]);
+  setMaster(true, true); setPlaying(true); commit();
+}
+// Draws looks into canvases that all have the same size, at the current moment of the loop
+function paint(items) {
+  if (busy || !items.length) return;
+  const w = items[0][1].width, h = items[0][1].height, was = P, pinsWas = pins, tex = texDepthNow;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; sizeFBO(); }
+  small = true;
+  for (const [l, c] of items) {
+    const t = depthTex(l.depth); P = l.P; pins = l.pins; texDepthNow = t;
+    try { drawScene(tAcc); } finally { P = was; pins = pinsWas; texDepthNow = tex; }
+    c.getContext('2d').drawImage(cv, 0, 0);
+  }
+}
+pic = new OnPicture({
+  version: VERSION, stage: view, live: paint, aspect: () => imgW / imgH, toast: (m) => toast(m), ready: () => !busy,
+  photo: () => $('file').click(),
+  looks: () => LOOKS.map(([g, l]) => [g, l.map((x) => ({ key: x[0], name: x[0], look: lookOf(x) }))]),
+  pick: (k) => adoptLook(lookOf(lookNamed(k))), state: nowLook, adopt: adoptLook,
+  breed: (l, k) => breed(l, k * 1.3), surprise: () => surprise(Object.assign(clone(DEFAULTS), mine()), P.depthKind),
+  moved: () => Z.s !== 1 || Z.x !== 0 || Z.y !== 0, resetView: resetZoom,
+  playing: () => playing && P.master, toggle: () => { if (!P.master) { setMaster(true); setPlaying(true); } else setPlaying(!playing); },
 });
 
 /* ============================== boot ============================== */
-upload(texImg, srcImage); sizeMaps(true); fitCanvas();
+upload(texImg, srcImage); freshMaps(); fitCanvas();
 setMaster(P.master, true);
 setMode('view');
 resetHistory();
@@ -1136,9 +1198,14 @@ window.motionStudio = {
   canUndo: () => hi > 0, canRedo: () => hi < hist.length - 1,
   onHistory(fn) { syncHistory = fn; },
   setToast(fn) { toast = fn; },
-  applyPreset: (name) => applyValues(PRESETS[name] || {}),
+  pic, shown: () => { if (!shows('top.modes') && MODE.m !== 'view') setMode('view'); if (!shows('top.guide')) tutEl.classList.remove('show'); layout(); },
+  applyPreset: (name) => {
+    applyValues({ ...(PRESETS[name] || {}), depthKind: P.depthKind });
+    // light and parallax need a depth map: make one if there is none yet
+    const l = lookNamed(name); if (l && l[1] && P.depthKind === 'flat') { DEPTH[l[1]](); commit(); }
+  },
   randomize, resetAll, renderStill, recordVideo,
-  size: () => [cv.width, cv.height], aspect: () => imgW / imgH,
+  size: () => { if (small) fitCanvas(); return [cv.width, cv.height]; }, aspect: () => imgW / imgH,
   frameBlob: () => new Promise((res) => renderStill(cv.width, cv.height).then((c) => c.toBlob(res, 'image/png'))),
 };
 
